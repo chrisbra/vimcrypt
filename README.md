@@ -75,7 +75,8 @@ In the first two cases the blocks are not 8192 bytes, in the last one Vim reads 
 - `vimcrypt.h`: description of the file format, interface of `crypt.c`
 - `crypt.c`: reading and writing the encrypted files
 - `vimcrypt.c`: command line handling
-- `tests/`: run `make check`, this includes decrypting files written by Vim
+- `tests/`: run `make check`, this includes decrypting files written by Vim.
+  `make check-vim` checks that Vim can read files written by vimcrypt, use `VIM=path/to/vim` for a specific Vim
 - `.github/workflows/ci.yml`: runs the tests on Linux, macOS and Windows for every push to main and pull request
 
 License & Copyright

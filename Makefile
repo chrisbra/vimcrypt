@@ -13,7 +13,11 @@ sodium_demo: sodium.c
 check: vimcrypt
 	sh tests/run.sh ./vimcrypt
 
+# Needs Vim 9.0.1481 or later with the +sodium feature
+check-vim: vimcrypt
+	sh tests/vim.sh ./vimcrypt $(VIM)
+
 clean:
 	@rm -f vimcrypt sodium_demo
 
-.PHONY: all check clean
+.PHONY: all check check-vim clean
