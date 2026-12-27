@@ -10,7 +10,10 @@ vimcrypt: vimcrypt.c crypt.c vimcrypt.h
 sodium_demo: sodium.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) sodium.c $(LDFLAGS) $(LDLIBS) -o $@
 
+check: vimcrypt
+	sh tests/run.sh ./vimcrypt
+
 clean:
 	@rm -f vimcrypt sodium_demo
 
-.PHONY: all clean
+.PHONY: all check clean

@@ -1,0 +1,3 @@
+# Test files must be kept byte for byte
+tests/samples/* binary
+*.sh text eol=lf
