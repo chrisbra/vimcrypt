@@ -43,6 +43,21 @@ jobs:
       - name: Test
         run: make check
 
+  vim:
+    name: Vim reads encrypted files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libsodium and Vim
+        run: sudo apt-get update && sudo apt-get install -y libsodium-dev vim-nox
+      - name: Build
+        run: make
+      - name: Test
+        run: |
+          vim.nox --version | head -n 2
+          make check-vim VIM=vim.nox
+
   macos:
     name: macOS
     runs-on: macos-latest
