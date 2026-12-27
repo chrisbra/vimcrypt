@@ -26,7 +26,8 @@ enum {
 typedef enum {
   ACTION_NONE,
   ACTION_ENCRYPT,
-  ACTION_DECRYPT
+  ACTION_DECRYPT,
+  ACTION_INFO
 } action_T;
 
 struct options {
@@ -43,10 +44,12 @@ print_help(FILE *fp)
     "\nvimcrypt\n"
     "========\n"
     "De- and Encrypting Vim Sodium encrypted files\n"
-    "vimcrypt [-v] [-V <version>] [-b <blocksize>] encrypt|decrypt file\n"
+    "vimcrypt [-v] [-V <version>] [-b <blocksize>] encrypt|decrypt|info file\n"
     "\n"
     "vimcrypt encrypt file:      encrypt file, writes file" SUFFIX "\n"
     "vimcrypt decrypt file.enc:  decrypt file.enc to standard output\n"
+    "vimcrypt info file.enc:     show the encryption parameters of file.enc,\n"
+    "                            does not need the key\n"
     "-h:  print this help\n"
     "-v:  verbose mode\n"
     "-b <blocksize>:  use custom <blocksize> (default: %d)\n"
@@ -111,6 +114,8 @@ parse_args(int argc, char **argv, struct options *opt)
       opt->action = ACTION_ENCRYPT;
     else if (opt->action == ACTION_NONE && strcmp(arg, "decrypt") == 0)
       opt->action = ACTION_DECRYPT;
+    else if (opt->action == ACTION_NONE && strcmp(arg, "info") == 0)
+      opt->action = ACTION_INFO;
     else
     {
       fprintf(stderr, "Unexpected argument: %s\n", arg);
@@ -244,6 +249,19 @@ decrypt_file(FILE *in, const struct options *opt, const char *key)
   return ret;
 }
 
+static int
+info_file(FILE *in)
+{
+  int ret = vim_info(in, stdout);
+
+  if (fflush(stdout) != 0 && ret == 0)
+  {
+    perror("Error writing output");
+    ret = -1;
+  }
+  return ret;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -265,7 +283,9 @@ main(int argc, char **argv)
     return EXIT_FAILURE;
   }
 
-  if (get_key(key, sizeof(key)) == 0)
+  if (opt.action == ACTION_INFO)
+    ret = info_file(in);
+  else if (get_key(key, sizeof(key)) == 0)
     ret = opt.action == ACTION_ENCRYPT ? encrypt_file(in, &opt, key)
                                        : decrypt_file(in, &opt, key);
   sodium_memzero(key, sizeof(key));

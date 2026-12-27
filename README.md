@@ -34,6 +34,7 @@ required for correct key-derivation:
 ~$ vimcrypt encrypt file                  # encrypt, writes file.enc
 ~$ vimcrypt decrypt file.enc              # decrypt to the terminal
 ~$ vimcrypt decrypt file.enc > file.txt   # decrypt into a file
+~$ vimcrypt info file.enc                 # show the encryption parameters
 ```
 
 When encrypting, it will leave your precious input files alone and write the encrypted file to the same name with the suffix `.enc` added.
@@ -42,6 +43,9 @@ An already existing `.enc` file will be overwritten.
 The key is read from standard input. Only the decrypted text is written to standard output, everything else goes to standard error.
 The exit status is 0 on success, 1 on failure and 2 for invalid arguments.
 If decryption fails in the middle of a file, the text before the bad block has already been written.
+
+`vimcrypt info` shows the cryptmethod, the parameters for the key derivation, the salt and the seed. It does not need the key.
+The old xchacha20 method does not store the parameters, so the defaults of libsodium are shown and marked as such.
 
 #### Arguments:
 

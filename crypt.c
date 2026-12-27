@@ -83,23 +83,27 @@ write_all(const void *buf, size_t len, FILE *out)
 }
 
 static void
-dump_hex(const char *prefix, const unsigned char *buf, size_t len)
+dump_hex(FILE *fp, const char *prefix, const unsigned char *buf, size_t len)
 {
-  fprintf(stderr, "%s: ", prefix);
+  fprintf(fp, "%s: ", prefix);
   for (size_t i = 0; i < len; i++)
-    fprintf(stderr, "%02X ", buf[i]);
-  fprintf(stderr, "\n");
+    fprintf(fp, "%02X ", buf[i]);
+  fprintf(fp, "\n");
 }
 
 static void
-print_header(const struct vim_header *h)
+print_header(FILE *fp, const struct vim_header *h)
 {
-  fprintf(stderr, "Cryptmethod: %s\n", version_name(h->version));
-  fprintf(stderr, "OPSLIMIT: %llu\n", (unsigned long long)h->opslimit);
-  fprintf(stderr, "MEMLIMIT: %llu\n", (unsigned long long)h->memlimit);
-  fprintf(stderr, "ALG: %lu\n", (unsigned long)h->alg);
-  dump_hex("SALT", h->salt, sizeof(h->salt));
-  dump_hex("SEED", h->seed, sizeof(h->seed));
+  // Only xchacha20v2 stores the parameters
+  const char *note = h->version == xchacha20
+                         ? " (default, not stored in the file)" : "";
+
+  fprintf(fp, "Cryptmethod: %s\n", version_name(h->version));
+  fprintf(fp, "OPSLIMIT: %llu%s\n", (unsigned long long)h->opslimit, note);
+  fprintf(fp, "MEMLIMIT: %llu%s\n", (unsigned long long)h->memlimit, note);
+  fprintf(fp, "ALG: %lu%s\n", (unsigned long)h->alg, note);
+  dump_hex(fp, "SALT", h->salt, sizeof(h->salt));
+  dump_hex(fp, "SEED", h->seed, sizeof(h->seed));
 }
 
 static void
@@ -208,7 +212,7 @@ vim_encrypt(FILE *in, FILE *out, const char *key, vimcrypt_version_t version,
   randombytes_buf(h.seed, sizeof(h.seed));
   set_default_params(&h);
   if (verbose)
-    print_header(&h);
+    print_header(stderr, &h);
   if (derive_key(dkey, key, &h) != 0)
     goto done;
 
@@ -368,6 +372,17 @@ done:
 }
 
 int
+vim_info(FILE *in, FILE *out)
+{
+  struct vim_header h;
+
+  if (read_header(in, &h) != 0)
+    return -1;
+  print_header(out, &h);
+  return 0;
+}
+
+int
 vim_decrypt(FILE *in, FILE *out, const char *key, size_t block_size)
 {
   struct vim_header h;
@@ -379,7 +394,7 @@ vim_decrypt(FILE *in, FILE *out, const char *key, size_t block_size)
   if (read_header(in, &h) != 0)
     return -1;
   if (verbose)
-    print_header(&h);
+    print_header(stderr, &h);
 
   if (at_eof(in))
   {
@@ -394,7 +409,7 @@ vim_decrypt(FILE *in, FILE *out, const char *key, size_t block_size)
     return -1;
   }
   if (verbose)
-    dump_hex("SOD_H", stream_header, sizeof(stream_header));
+    dump_hex(stderr, "SOD_H", stream_header, sizeof(stream_header));
 
   if (derive_key(dkey, key, &h) == 0)
   {

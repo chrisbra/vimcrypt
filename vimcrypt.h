@@ -56,4 +56,11 @@ int vim_encrypt(FILE *in, FILE *out, const char *key,
                 vimcrypt_version_t version, size_t block_size);
 int vim_decrypt(FILE *in, FILE *out, const char *key, size_t block_size);
 
+/*
+ * Print the cryptmethod and key derivation parameters of the encrypted file
+ * "in" to "out".  This does not need the key.  Return 0 on success, -1 on
+ * failure.
+ */
+int vim_info(FILE *in, FILE *out);
+
 #endif
