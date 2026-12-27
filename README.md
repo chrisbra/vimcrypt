@@ -31,25 +31,51 @@ required for correct key-derivation:
 ### Usage
 
 ```sh
-~$ vimcrypt encrypt file  # encrypt
-~$ vimcrypt decrypt file.enc # decrypt
+~$ vimcrypt encrypt file                  # encrypt, writes file.enc
+~$ vimcrypt decrypt file.enc              # decrypt to the terminal
+~$ vimcrypt decrypt file.enc > file.txt   # decrypt into a file
 ```
 
-By default, when encrypting, it will leave your precious input files alone and write the encrypted file to the same name with the suffix `.enc` added.
+When encrypting, it will leave your precious input files alone and write the encrypted file to the same name with the suffix `.enc` added.
+An already existing `.enc` file will be overwritten.
 
-That means, you need to decrypt files with the name `<input>.enc`.
+The key is read from standard input. Only the decrypted text is written to standard output, everything else goes to standard error.
+The exit status is 0 on success, 1 on failure and 2 for invalid arguments.
+If decryption fails in the middle of a file, the text before the bad block has already been written.
 
 #### Arguments:
 
 ```
+-h        -  show help
 -v        -  be verbose
--b <nr>   -  Use <nr> as block size for encryption
--V 1      -  Use xchacha20 (old) libsodium version
--V 2      -  Use xchacha20v2 libsodium vim version
+-b <nr>   -  Use <nr> as block size (default: 8192)
+-V 1      -  Encrypt using xchacha20 (old) libsodium version
+-V 2      -  Encrypt using xchacha20v2 libsodium vim version (default)
 ```
 
-This matters mostly for files larger than the block size, because if the wrong block size is given, the file won't be decrypted properly.
-By default, Vim uses a block size of 8192 Bytes, so this script also uses 8K block size if no one is given.
+When decrypting, the version is detected from the file.
+
+Vim uses a block size of 8192 bytes. Vim cannot read files larger than the block size that have been encrypted using a different one.
+Decrypting also needs the same `-b` value if it was larger than 32768, smaller block sizes will be found automatically.
+
+### Files that Vim cannot read back
+
+Vim fails to read some files it has written itself, usually with `E1200: Decryption failed!` (seen with Vim 9.2.1345):
+
+- files written with `'bomb'` set
+- files larger than 8K, for which `'fileencoding'` is different from `'encoding'` (e.g. latin1 or utf-16)
+- xchacha20 (old) files with 8193 to 8195 bytes of text; for 8195 bytes Vim shows an empty buffer without an error
+
+In the first two cases the blocks are not 8192 bytes, in the last one Vim reads too much for the first block.
+
+`vimcrypt decrypt` can read those files.
+
+### Development
+
+- `vimcrypt.h`: description of the file format, interface of `crypt.c`
+- `crypt.c`: reading and writing the encrypted files
+- `vimcrypt.c`: command line handling
+- `tests/`: run `make check`, this includes decrypting files written by Vim
 
 License & Copyright
 -------
