@@ -31,7 +31,7 @@ decrypts_to() { # name, encrypted, expected, key, [options]
 fails() { # name, file, key, expected message
   printf '%s\n' "$3" | "$prog" decrypt "$2" >"$tmp/out" 2>"$tmp/err"
   status=$?
-  [ $status -eq 1 ] && [ ! -s "$tmp/out" ] && grep -q "$4" "$tmp/err"
+  [ $status -eq 1 ] && [ ! -s "$tmp/out" ] && grep -Eq "$4" "$tmp/err"
   result $? "$1"
 }
 
@@ -65,7 +65,7 @@ fails "blowfish2" "$tmp/bf2" secret "Unsupported cryptmethod"
 for size in 20 40 60 80 90; do
   head -c $size "$samples/v2-small.enc" >"$tmp/cut"
   fails "truncated to $size bytes" "$tmp/cut" secret \
-    "Incomplete\|truncated\|corrupted"
+    "Incomplete|truncated|corrupted"
 done
 
 echo "$count tests, $fail failed"

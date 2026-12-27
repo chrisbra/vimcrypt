@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WARNINGS: -Wall -Wextra -Wshadow -Wmissing-prototypes -Werror
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+            flags: -g -O2
+          - name: clang
+            cc: clang
+            flags: -g -O2
+          - name: sanitizers
+            cc: clang
+            flags: -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libsodium
+        run: sudo apt-get update && sudo apt-get install -y libsodium-dev
+      - name: Build
+        run: make all sodium_demo CC="${{ matrix.cc }}" CFLAGS="${{ matrix.flags }} $WARNINGS"
+      - name: Test
+        run: make check
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libsodium
+        run: brew install libsodium
+      - name: Build
+        run: |
+          prefix=$(brew --prefix libsodium)
+          make all sodium_demo CFLAGS="-g -O2 $WARNINGS" \
+            CPPFLAGS="-I$prefix/include" LDFLAGS="-L$prefix/lib"
+      - name: Test
+        run: make check
+
+  windows:
+    name: Windows (MSYS2)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            make
+            diffutils
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-libsodium
+      - name: Build and test
+        run: make check CC=gcc CFLAGS="-g -O2 $WARNINGS"
