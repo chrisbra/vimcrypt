@@ -1,373 +1,274 @@
+/*
+ * Command line interface: argument parsing, asking for the key, opening files.
+ * The actual work is done in crypt.c
+ */
 #include "vimcrypt.h"
 
-static int verbose = 0;
-static int block_size = CHUNK_SIZE;
+#include <stdlib.h>
+#include <string.h>
 
-void
-print_sodium_parameters(unsigned long long opslimit, size_t memlimit, int alg)
+#ifdef _WIN32
+# include <fcntl.h>
+# include <io.h>
+# include <windows.h>
+#else
+# include <termios.h>
+# include <unistd.h>
+#endif
+
+#define MAX_KEY_LEN 1024
+#define SUFFIX ".enc"
+
+enum {
+  EXIT_USAGE = 2
+};
+
+typedef enum {
+  ACTION_NONE,
+  ACTION_ENCRYPT,
+  ACTION_DECRYPT
+} action_T;
+
+struct options {
+  action_T action;
+  const char *file;
+  vimcrypt_version_t version;
+  size_t block_size;
+};
+
+static void
+print_help(FILE *fp)
 {
-  if (verbose)
-  {
-    fprintf(stdout, "OPSLIMIT: \"%llu\"\n", opslimit);
-    fprintf(stdout, "MEMLIMIT: \"%lu\"\n", memlimit);
-    fprintf(stdout, "ALG: \"%d\"\n", alg);
-  }
+  fprintf(fp,
+    "\nvimcrypt\n"
+    "========\n"
+    "De- and Encrypting Vim Sodium encrypted files\n"
+    "vimcrypt [-v] [-V <version>] [-b <blocksize>] encrypt|decrypt file\n"
+    "\n"
+    "vimcrypt encrypt file:      encrypt file, writes file" SUFFIX "\n"
+    "vimcrypt decrypt file.enc:  decrypt file.enc to standard output\n"
+    "-h:  print this help\n"
+    "-v:  verbose mode\n"
+    "-b <blocksize>:  use custom <blocksize> (default: %d)\n"
+    "-V <version>:  encrypt using version 1 (xchacha20) or\n"
+    "               version 2 (xchacha20v2, default)\n"
+    "\n", DEFAULT_BLOCK_SIZE);
 }
 
-void
-dump_hex_buf(char *prefix, unsigned char buf[], unsigned int len)
+/*
+ * Parse a number between 1 and "max".  Returns zero if invalid.
+ */
+static unsigned long
+parse_number(const char *arg, unsigned long max)
 {
-    fprintf(stdout, prefix);
-    for (unsigned int i = 0; i < len; i++)
-      fprintf(stdout, "%02X ", buf[i]);
-    fprintf(stdout, "\n");
+  char *end;
+  unsigned long n;
+
+  if (arg == NULL || *arg < '0' || *arg > '9')
+    return 0;
+  n = strtoul(arg, &end, 10);
+  return *end == '\0' && n <= max ? n : 0;
 }
 
-int
-decrypt(char *file, unsigned char *key, vimcrypt_version_t crypt_v)
+static int
+parse_args(int argc, char **argv, struct options *opt)
 {
-  FILE *fd;
-  int eof;
-  unsigned int rlen = 0;
-  unsigned long total = 0;
-  unsigned long long out_len;
-  unsigned char *buf;
-  unsigned char *decrypted;
-  struct VimHeader vheader;
-  crypto_secretstream_xchacha20poly1305_state st;
-  unsigned char tag;
-  int cnt = 0;
-  int keylen = strlen((char *)key);
-  unsigned long long opslimit = crypto_pwhash_OPSLIMIT_INTERACTIVE;
-  size_t memlimit = crypto_pwhash_MEMLIMIT_INTERACTIVE;
-  int alg = crypto_pwhash_ALG_DEFAULT;
-  int add_size = 0; // old xchacha20 (no additional len)
-  int found_version;
-
-  buf = (unsigned char *)malloc(block_size + crypto_secretstream_xchacha20poly1305_ABYTES); // encryption + MAC
-  decrypted = (unsigned char *)malloc(block_size + 1); // message + NUL
-  if (buf == NULL || decrypted == NULL)
+  for (int i = 1; i < argc; i++)
   {
-    fprintf(stdout, "Error allocating memory");
-    exit(1);
-  }
+    const char *arg = argv[i];
 
-  if ((fd = fopen(file, "r")) == NULL)
-  {
-    fprintf(stdout, "Error opening File \"%s\"\n", file);
-    exit(1);
-  }
-  rlen = fread(buf, 1, VIM_HEADER_LEN + VIM_SALT_LEN + VIM_SEED_LEN, fd);
-  if (rlen !=  VIM_HEADER_LEN + VIM_SALT_LEN + VIM_SEED_LEN)
-  {
-    fprintf(stdout, "Error reading input File: %s\n", file);
-    exit(1);
-  }
-  total += rlen;
-
-  memcpy(vheader.msg, buf, VIM_HEADER_LEN);
-  memcpy(vheader.salt, buf + VIM_HEADER_LEN, VIM_SALT_LEN);
-  memcpy(vheader.seed, buf + VIM_HEADER_LEN + VIM_SALT_LEN, VIM_SEED_LEN);
-
-  found_version = (vheader.msg[10] - '3');
-  if (found_version != (int)crypt_v && verbose) 
-    fprintf(stdout, "Found Crypt-Version '%d' != arg-version '%d'\n", found_version, crypt_v);
-
-  if (found_version == xchacha20v2)
-    // read additional parameters: 20 bytes
-    add_size = sizeof(opslimit) + sizeof(memlimit) + sizeof(alg);
-
-  rlen = fread(buf, 1, add_size + VIM_SOD_HEADER_LEN, fd);
-
-  if (found_version == xchacha20v2)
-  {
-    memcpy(&opslimit, buf, sizeof(opslimit));
-    memcpy(&memlimit, buf + sizeof(opslimit), sizeof(memlimit));
-    memcpy(&alg, buf + sizeof(opslimit) + sizeof(memlimit), sizeof(alg));
-  }
-  print_sodium_parameters(opslimit, memlimit, alg);
-
-  memcpy(vheader.sod_header, buf + add_size, VIM_SOD_HEADER_LEN);
-
-  // derive a key from the password
-  if (crypto_pwhash(vheader.dkey, VIM_KEY_LEN, (const char *)key, keylen, vheader.salt,
-    opslimit, memlimit, alg) != 0)
-  {
-    fprintf(stdout, "Error deriving a key from password");
-    exit(1);
-  }
-
-  if (verbose)
-  {
-    fprintf(stdout, "Trying to decrypt file \"%s\" with key \"%s\"\n", file, key);
-    if (strncmp(VIM_HEADER1, (char *)vheader.msg, VIM_HEADER_LEN) == 0 ||
-        strncmp(VIM_HEADER2, (char *)vheader.msg, VIM_HEADER_LEN) == 0)
+    if (opt->action != ACTION_NONE && opt->file == NULL && arg[0] != '-')
+      opt->file = arg;
+    else if (strcmp(arg, "-h") == 0)
     {
-      if (vheader.msg[10] == '4')
-        fprintf(stdout, "Found Vim Cryptmethod 'xchacha20'\n");
-      else
-        fprintf(stdout, "Found Vim Cryptmethod 'xchacha20v2'\n");
+      print_help(stdout);
+      exit(EXIT_SUCCESS);
     }
-    else
-        fprintf(stdout, "Found (unknown) Vim Cryptmethod '%s'\n", vheader.msg);
-
-    dump_hex_buf("SALT: ", vheader.salt, VIM_SALT_LEN);
-    dump_hex_buf("SEED: ", vheader.seed, VIM_SEED_LEN);
-    dump_hex_buf("SOD_H: ", vheader.sod_header, VIM_SOD_HEADER_LEN);
-    dump_hex_buf("DKey: ", vheader.dkey, VIM_KEY_LEN);
-    fprintf(stdout, "%ld bytes read, actual data starts at offset %d\n",
-      total, (VIM_HEADER_LEN + VIM_SALT_LEN + VIM_SEED_LEN + VIM_SOD_HEADER_LEN));
-  }
-
-  if (crypto_secretstream_xchacha20poly1305_init_pull(&st, vheader.sod_header, vheader.dkey) != 0)
-  {
-    // incomplete header
-    fprintf(stdout, "Incomplete Sodium Header\n");
-    exit(1);
-  }
-
-  do {
-    memset(decrypted, 0, block_size + 1);
-    rlen = fread(buf, 1, block_size + crypto_secretstream_xchacha20poly1305_ABYTES, fd);
-    eof = feof(fd);
-    total += rlen;
-
-    if (crypto_secretstream_xchacha20poly1305_pull(&st, decrypted, &out_len, &tag, buf, rlen, NULL, 0) != 0)
+    else if (strcmp(arg, "-v") == 0)
+      verbose = 1;
+    else if (strcmp(arg, "-b") == 0)
     {
-        // corrupted Chunk
-        fprintf(stdout, "Corrupted Sodium Chunk\n");
-        exit(1);
-    }
-    if (tag == crypto_secretstream_xchacha20poly1305_TAG_FINAL && !eof)
-    {
-        fprintf(stdout, "Premature End of File :(\n");
-        // Should we abort?
-        //exit(1);
-    }
-    if (cnt == 0)
-    {
-      if (verbose)
+      // argv[argc] is NULL
+      opt->block_size = parse_number(argv[++i], MAX_BLOCK_SIZE);
+      if (opt->block_size == 0)
       {
-        fprintf(stdout, "Decrypted %d Bytes\n", rlen);
-        fprintf(stdout, "Start Decrypted Content\n");
+        fprintf(stderr, "Invalid block size\n");
+        return -1;
       }
-      fprintf(stdout, "====[START DECRYPTED]====\n");
     }
-    fprintf(stdout, "%s", decrypted);
-    cnt++;
-  } while (!eof);
+    else if (strcmp(arg, "-V") == 0)
+    {
+      unsigned long n = parse_number(argv[++i], xchacha20v2);
 
-  fclose(fd);
-  fprintf(stdout, "====[ END  DECRYPTED]====\n");
-
-  // free allocated buffers
-  free(buf);
-  free(decrypted);
+      if (n == 0)
+      {
+        fprintf(stderr, "Unknown cryptmethod version, use 1 or 2\n");
+        return -1;
+      }
+      opt->version = (vimcrypt_version_t)n;
+    }
+    else if (opt->action == ACTION_NONE && strcmp(arg, "encrypt") == 0)
+      opt->action = ACTION_ENCRYPT;
+    else if (opt->action == ACTION_NONE && strcmp(arg, "decrypt") == 0)
+      opt->action = ACTION_DECRYPT;
+    else
+    {
+      fprintf(stderr, "Unexpected argument: %s\n", arg);
+      return -1;
+    }
+  }
+  if (opt->file == NULL)
+  {
+    print_help(stderr);
+    return -1;
+  }
   return 0;
 }
 
-void
-encrypt(char *source_file, unsigned char *key, vimcrypt_version_t crypt_v)
+/*
+ * Read a line from stdin into "buf", without showing it on a terminal.
+ */
+static char *
+read_line_hidden(char *buf, int size)
 {
-    unsigned char  *buf_in;
-    char  *target_file;
-    crypto_secretstream_xchacha20poly1305_state st;
-    unsigned char *ciphertext;
-    unsigned char tag;
-    FILE          *fp_t, *fp_s;
-    size_t         in_len;
-    int            eof;
-    struct VimHeader vheader;
-    int keylen = strlen((char *)key);
-    unsigned long long out_len;
-    unsigned long long opslimit = crypto_pwhash_OPSLIMIT_INTERACTIVE;
-    size_t memlimit = crypto_pwhash_MEMLIMIT_INTERACTIVE;
-    int alg = crypto_pwhash_ALG_DEFAULT;
+  char *ret;
+#ifdef _WIN32
+  HANDLE console = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD saved;
+  int is_tty = GetConsoleMode(console, &saved);
 
-    buf_in = (unsigned char *)malloc(block_size);
-    ciphertext = (unsigned char *)malloc(block_size + crypto_secretbox_MACBYTES); // message + NUL
-    size_t file_name_len = strlen(source_file);
-    target_file = (char *)malloc(file_name_len + 4 + 1); // .enc + NUL byte
-    if (target_file == NULL || buf_in == NULL || ciphertext == NULL)
-    {
-      fprintf(stdout, "Error allocating memory");
-      exit(1);
-    }
+  if (is_tty)
+    SetConsoleMode(console, saved & ~(DWORD)ENABLE_ECHO_INPUT);
+#else
+  struct termios saved, hidden;
+  int is_tty = tcgetattr(STDIN_FILENO, &saved) == 0;
 
-    // Init Salt and Seed
-    randombytes_buf(vheader.salt, VIM_SALT_LEN);
-    randombytes_buf(vheader.seed, VIM_SEED_LEN);
+  if (is_tty)
+  {
+    hidden = saved;
+    hidden.c_lflag &= ~(tcflag_t)ECHO;
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &hidden);
+  }
+#endif
 
-    // derive a key from the password
-    if (crypto_pwhash(vheader.dkey, VIM_KEY_LEN, (const char *)key, keylen, vheader.salt,
-      opslimit, memlimit, alg) != 0)
-    {
-      fprintf(stdout, "Error deriving a key from password");
-      exit(1);
-    }
+  ret = fgets(buf, size, stdin);
 
-    memcpy(target_file, source_file, file_name_len);
-    memcpy(target_file + file_name_len, (char *)".enc", 4);
-    target_file[file_name_len + 4] = NUL;
-    
-    // fill Vim Header
-    if (crypt_v == xchacha20)
-      memcpy(vheader.msg, VIM_HEADER1, VIM_HEADER_LEN);
-    else
-      memcpy(vheader.msg, VIM_HEADER2, VIM_HEADER_LEN);
-
-    fp_s = fopen(source_file, "rb");
-    fp_t = fopen(target_file, "wb");
-    crypto_secretstream_xchacha20poly1305_init_push(&st, vheader.sod_header, vheader.dkey);
-
-    print_sodium_parameters(opslimit, memlimit, alg);
-    if (verbose)
-    {
-      dump_hex_buf("SALT: ", vheader.salt, VIM_SALT_LEN);
-      dump_hex_buf("SEED: ", vheader.seed, VIM_SEED_LEN);
-      dump_hex_buf("SOD_H: ", (unsigned char *)vheader.sod_header, VIM_SOD_HEADER_LEN);
-      dump_hex_buf("Derived Key: ", (unsigned char *)vheader.dkey, VIM_KEY_LEN);
-    }
-    // Write Header
-    fwrite(vheader.msg, 1, VIM_HEADER_LEN, fp_t);
-    fwrite(vheader.salt, 1, VIM_SALT_LEN, fp_t);
-    fwrite(vheader.seed, 1, VIM_SEED_LEN, fp_t);
-
-    if (crypt_v == xchacha20v2)
-    {
-      fwrite(&opslimit, 1, sizeof(opslimit), fp_t);
-      fwrite(&memlimit, 1, sizeof(memlimit), fp_t);
-      fwrite(&alg, 1, sizeof(alg), fp_t);
-    }
-
-    fwrite(vheader.sod_header, 1, VIM_SOD_HEADER_LEN, fp_t);
-
-    do {
-        in_len = fread(buf_in, 1, block_size, fp_s);
-        eof = feof(fp_s);
-        tag = eof ? crypto_secretstream_xchacha20poly1305_TAG_FINAL : 0;
-        crypto_secretstream_xchacha20poly1305_push(&st, ciphertext, &out_len, buf_in, in_len,
-                                                  NULL, 0, tag);
-        fwrite(ciphertext, 1, (size_t)out_len, fp_t);
-    } while (!eof);
-
-    fclose(fp_t);
-    fclose(fp_s);
-    free(target_file);
-    free(buf_in);
-    free(ciphertext);
+  if (is_tty)
+  {
+#ifdef _WIN32
+    SetConsoleMode(console, saved);
+#else
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+#endif
+    fprintf(stderr, "\n");
+  }
+  return ret;
 }
 
-void
-print_help()
+static int
+get_key(char *key, int size)
 {
-  fprintf(stdout, "\nvimcrypt\n");
-  fprintf(stdout, "========\n");
-  fprintf(stdout, "De- and Encrypting Vim Sodium encrypted files\n");
-  fprintf(stdout, "sodium [-v] [-V <version>] [-b <blocksize>] encrypt|decrypt file\n");
-  fprintf(stdout, "\n");
-  fprintf(stdout, "sodium encrypt file:      encrypt file\n");
-  fprintf(stdout, "sodium decrypt file.enc:  decrypt file.enc\n");
-  fprintf(stdout, "-v:  verbose mode\n");
-  fprintf(stdout, "-b <blocksize>:  use custom <block_size> (default: 8K)\n");
-  fprintf(stdout, "-V <version>:  use version 1 (xchacha20) or version 2 (xchacha20v2)\n");
-  fprintf(stdout, "\n");
+  size_t len;
+
+  fprintf(stderr, "Enter Key: ");
+  fflush(stderr);
+  if (read_line_hidden(key, size) == NULL)
+  {
+    fprintf(stderr, "No key given\n");
+    return -1;
+  }
+  len = strcspn(key, "\r\n");
+  if (key[len] == '\0' && len == (size_t)size - 1)
+  {
+    fprintf(stderr, "Key too long\n");
+    return -1;
+  }
+  key[len] = '\0';
+  if (len == 0)
+  {
+    fprintf(stderr, "Key must not be empty\n");
+    return -1;
+  }
+  return 0;
 }
 
-
-char *get_key()
+static int
+encrypt_file(FILE *in, const struct options *opt, const char *key)
 {
-  static char key[VIM_KEY_LEN];
-  int len = sizeof(key);
+  size_t size = strlen(opt->file) + sizeof(SUFFIX);
+  char *target = malloc(size);
+  FILE *out;
+  int ret;
 
-  memset(key, ' ', VIM_KEY_LEN);
-  fprintf(stdout, "Enter Key: ");
-  fgets(key, 40, stdin);
-  if (strlen(key) > 31)
+  if (target == NULL)
   {
-    fprintf(stdout, "Key too long");
-    exit(1);
+    fprintf(stderr, "Error allocating memory\n");
+    return -1;
   }
-  else
+  snprintf(target, size, "%s%s", opt->file, SUFFIX);
+
+  if ((out = fopen(target, "wb")) == NULL)
   {
-    for (int i = 0; i < len; i++)
-    {
-      if (key[i] == '\n')
-      {
-        key[i] = NUL;
-        break;
-      }
-    }
+    perror(target);
+    free(target);
+    return -1;
   }
-  return (char *)&key;
+  ret = vim_encrypt(in, out, key, opt->version, opt->block_size);
+  if (fclose(out) != 0 && ret == 0)
+  {
+    perror(target);
+    ret = -1;
+  }
+  if (ret != 0)
+    fprintf(stderr, "Encryption failed, \"%s\" is incomplete\n", target);
+  free(target);
+  return ret;
+}
+
+static int
+decrypt_file(FILE *in, const struct options *opt, const char *key)
+{
+  int ret;
+
+#ifdef _WIN32
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
+  fprintf(stderr, "====[START DECRYPTED]====\n");
+  ret = vim_decrypt(in, stdout, key, opt->block_size);
+  if (fflush(stdout) != 0 && ret == 0)
+  {
+    perror("Error writing output");
+    ret = -1;
+  }
+  fprintf(stderr, "====[ END  DECRYPTED]====\n");
+  return ret;
 }
 
 int
 main(int argc, char **argv)
 {
-  int doit = 0;
-  char file[100] = "";
-  char *key;
-  vimcrypt_version_t crypt_version = xchacha20v2; // default
+  struct options opt = {ACTION_NONE, NULL, xchacha20v2, DEFAULT_BLOCK_SIZE};
+  char key[MAX_KEY_LEN + 2]; // newline + NUL
+  FILE *in;
+  int ret = -1;
 
-  // Init library
+  if (parse_args(argc, argv, &opt) != 0)
+    return EXIT_USAGE;
   if (sodium_init() < 0)
   {
-    fprintf(stdout, "Error with sodium library!\n");
-    exit(1);
+    fprintf(stderr, "Error initializing the sodium library!\n");
+    return EXIT_FAILURE;
   }
-  for (int i = 1; i < argc; i++)
+  if ((in = fopen(opt.file, "rb")) == NULL)
   {
-    if (strncmp("-v", argv[i], 2) == 0)
-      verbose = 1;
-    else if (strncmp("-b", argv[i], 2) == 0)
-      block_size = atoi(argv[++i]);
-    else if (strncmp("-V", argv[i], 2) == 0)
-    {
-      int j = atoi(argv[++i]);
-      if (j < xchacha20 || j > xchacha20v2)
-      {
-        fprintf(stdout, "Unknown Cryptmethod '%d'\n", j);
-        exit(2);
-      }
-      else
-        crypt_version = j;
-
-    }
-    else if (strncmp("encrypt", argv[i], 7) == 0)
-      doit = 1;
-    else if (strncmp("decrypt", argv[i], 7) == 0)
-      doit = 2;
-    if (doit && ++i < argc && argv[i] != NUL)
-      memcpy(file, argv[i], strlen(argv[i]));
+    perror(opt.file);
+    return EXIT_FAILURE;
   }
 
-  if (verbose)
-    fprintf(stdout, "Using Cryptmethod '%s'\n",
-        (crypt_version == xchacha20 ? (char *)"xchacha20" : (char *)"xchacha20v2"));
-  if (!doit || file[0] == NUL)
-  {
-    print_help();
-    exit(1);
-  }
-
-  key = get_key();
-
-  if (doit == 1 && file[0] != NUL)
-  {
-    if (verbose)
-      fprintf(stdout, "Encrypting %s\n", file);
-    encrypt(file, (unsigned char *)key, crypt_version);
-  }
-  else if (doit == 2 && file[0] != NUL)
-  {
-    if (verbose)
-      fprintf(stdout, "Decrypting %s\n", file);
-    decrypt(file, (unsigned char *)key, crypt_version);
-  }
-  else
-  {
-    fprintf(stdout, "No filename given!\n");
-    exit(1);
-  }
+  if (get_key(key, sizeof(key)) == 0)
+    ret = opt.action == ACTION_ENCRYPT ? encrypt_file(in, &opt, key)
+                                       : decrypt_file(in, &opt, key);
+  sodium_memzero(key, sizeof(key));
+  fclose(in);
+  return ret == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

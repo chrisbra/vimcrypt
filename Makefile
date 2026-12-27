@@ -1,12 +1,16 @@
-CFLAGS = -ggdb -O0 -DDEBUG -Wall -Wextra -Wshadow -Wmissing-prototypes -Wmaybe-uninitialized -Wno-cast-function-type -Wno-deprecated-declarations -Wno-missing-prototypes
+CC ?= gcc
+CFLAGS ?= -g -O2 -Wall -Wextra -Wshadow -Wmissing-prototypes
+LDLIBS = -lsodium
 
 all: vimcrypt
 
-vimcrypt: vimcrypt.c vimcrypt.h
-	gcc $(CFLAGS) vimcrypt.c -lsodium -o vimcrypt
+vimcrypt: vimcrypt.c crypt.c vimcrypt.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) vimcrypt.c crypt.c $(LDFLAGS) $(LDLIBS) -o $@
 
 sodium_demo: sodium.c
-	gcc $(CFLAGS) sodium.c -lsodium -o sodium_demo
+	$(CC) $(CPPFLAGS) $(CFLAGS) sodium.c $(LDFLAGS) $(LDLIBS) -o $@
 
 clean:
 	@rm -f vimcrypt sodium_demo
+
+.PHONY: all clean
