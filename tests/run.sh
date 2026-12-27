@@ -68,5 +68,44 @@ for size in 20 40 60 80 90; do
     "Incomplete|truncated|corrupted"
 done
 
+# Showing the parameters, does not read a key
+info_shows() { # name, file, expected line...
+  name=$1 enc=$2
+  shift 2
+  "$prog" info "$enc" >"$tmp/out" 2>"$tmp/err" </dev/null
+  status=$?
+  for line; do
+    grep -Fqx "$line" "$tmp/out" || {
+      echo "missing: $line" >>"$tmp/err"
+      status=1
+    }
+  done
+  result $status "$name"
+}
+
+info_fails() { # name, file, expected message
+  "$prog" info "$2" >"$tmp/out" 2>"$tmp/err" </dev/null
+  status=$?
+  [ $status -eq 1 ] && [ ! -s "$tmp/out" ] && grep -q "$3" "$tmp/err"
+  result $? "$1"
+}
+
+note="(default, not stored in the file)"
+info_shows "info version 1" "$samples/v1-small.enc" "Cryptmethod: xchacha20" \
+  "OPSLIMIT: 2 $note" "MEMLIMIT: 67108864 $note" "ALG: 2 $note"
+info_shows "info version 2" "$samples/v2-small.enc" \
+  "Cryptmethod: xchacha20v2" "OPSLIMIT: 2" "MEMLIMIT: 67108864" "ALG: 2"
+info_shows "info empty buffer" "$samples/v2-empty.enc" "OPSLIMIT: 2"
+# Other values than the defaults: opslimit 3, memlimit 256 MiB, algorithm 1
+{
+  head -c 36 "$samples/v2-small.enc"
+  printf '\003\0\0\0\0\0\0\0\0\0\0\020\0\0\0\0\001\0\0\0'
+} >"$tmp/params"
+info_shows "info custom parameters" "$tmp/params" \
+  "OPSLIMIT: 3" "MEMLIMIT: 268435456" "ALG: 1"
+info_fails "info not encrypted" "$samples/v2-small.txt" "Not a Vim encrypted"
+head -c 40 "$samples/v2-small.enc" >"$tmp/cut"
+info_fails "info truncated" "$tmp/cut" "Incomplete Vim header"
+
 echo "$count tests, $fail failed"
 [ $fail -eq 0 ]
